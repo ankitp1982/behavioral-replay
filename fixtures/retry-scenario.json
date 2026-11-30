@@ -1,0 +1,1 @@
+{"inputs":{"scenario_id":"retry","operations":[{"type":"renew","subscription_id":"s1","intent_id":"r1"},{"type":"renew","subscription_id":"s1","intent_id":"r1"}]},"initial_state":{}}

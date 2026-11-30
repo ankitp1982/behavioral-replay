@@ -1,0 +1,25 @@
+{
+  "scenario_id": "renew",
+  "inputs": {
+    "intent_id": "r1"
+  },
+  "initial_state": {
+    "paused_subscriptions": [
+      "s1"
+    ]
+  },
+  "response": {
+    "status": 200,
+    "message": "old"
+  },
+  "events": [
+    {
+      "type": "charge_succeeded",
+      "intent_id": "r1",
+      "subscription_id": "s1"
+    }
+  ],
+  "final_state": {
+    "charges": 1
+  }
+}

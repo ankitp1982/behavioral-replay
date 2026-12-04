@@ -59,6 +59,34 @@ def invariants(scenario: dict) -> list[dict]:
         for key, count in sorted(counts.items())
         if count > 1
     ]
+    if "charged_intents" in scenario["final_state"]:
+        final_intents = scenario["final_state"]["charged_intents"]
+        if not isinstance(final_intents, list) or any(
+            not isinstance(intent, str) or not intent for intent in final_intents
+        ):
+            violations.append({"rule": "invalid_charged_intents"})
+        else:
+            # Prior charges and successful events must account for the final state.
+            reported = set(final_intents)
+            violations.extend(
+                {"rule": "missing_charge_evidence", "intent_id": intent_id}
+                for intent_id in sorted(reported - counts.keys())
+            )
+            violations.extend(
+                {"rule": "missing_final_charge", "intent_id": intent_id}
+                for intent_id in sorted(counts.keys() - reported)
+            )
+    for field in ("charges", "new_charges"):
+        if field in scenario["final_state"]:
+            reported = scenario["final_state"][field]
+            if type(reported) is not int or reported != len(charges):
+                violations.append(
+                    {
+                        "rule": "charge_count_matches_events",
+                        "field": field,
+                        "events": len(charges),
+                    }
+                )
     paused = set(scenario["initial_state"].get("paused_subscriptions", []))
     for event in scenario["events"]:
         sid = event.get("subscription_id")
@@ -75,6 +103,90 @@ def invariants(scenario: dict) -> list[dict]:
                 }
             )
     return violations
+
+
+def reconcile(scenario: dict) -> tuple[list[str], list[dict]]:
+    raw = scenario.get("observations")
+    observations = raw if isinstance(raw, dict) else {}
+    ledgers = {}
+    unavailable = []
+    for source in ("provider", "renewals", "outbox"):
+        rows = observations.get(source)
+        if not isinstance(rows, list) or any(
+            not isinstance(row, list)
+            or len(row) != 2
+            or not isinstance(row[0], str)
+            or not row[0]
+            or type(row[1]) is not int
+            or row[1] < 1
+            for row in rows
+        ):
+            unavailable.append(source)
+            continue
+        ledgers[source] = Counter(tuple(row) for row in rows)
+    provider = ledgers.get("provider")
+    if provider is None:
+        return unavailable, []
+
+    counts = Counter()
+    for (intent, _), count in provider.items():
+        counts[intent] += count
+    violations = [
+        {"rule": "duplicate_provider_receipt", "intent_id": intent, "count": count}
+        for intent, count in sorted(counts.items())
+        if count > 1
+    ]
+    expected = scenario["inputs"].get("expected_intents")
+    if (
+        not isinstance(expected, list)
+        or any(not isinstance(intent, str) or not intent for intent in expected)
+        or len(set(expected)) != len(expected)
+    ):
+        unavailable.append("expected_intents")
+    else:
+        absent = set(expected) - counts.keys()
+        extra = counts.keys() - set(expected)
+        if absent or extra:
+            violations.append(
+                {
+                    "rule": "expected_intents_observed",
+                    "missing": sorted(absent),
+                    "unexpected": sorted(extra),
+                }
+            )
+    for source in ("renewals", "outbox"):
+        if source in ledgers and provider != ledgers[source]:
+            violations.append(
+                {
+                    "rule": "receipt_reconciliation",
+                    "source": source,
+                    "missing": [
+                        list(key)
+                        for key in sorted((provider - ledgers[source]).elements())
+                    ],
+                    "unexpected": [
+                        list(key)
+                        for key in sorted((ledgers[source] - provider).elements())
+                    ],
+                }
+            )
+    return unavailable, violations
+
+
+def confirmed_replay_difference(diffs: list[dict], unavailable: dict) -> bool:
+    missing_paths = {
+        f"/observations/{source}"
+        for sources in unavailable.values()
+        for source in sources
+    }
+    if unavailable:
+        missing_paths.add("/observations")
+    for diff in diffs:
+        # A missing observer can change the recording structurally by itself.
+        field = "/".join(diff["path"].split("/", 3)[:3])
+        if not diff["permitted"] and field not in missing_paths:
+            return True
+    return False
 
 
 def compare(base: dict, candidate: dict, policy: dict) -> dict:
@@ -112,17 +224,34 @@ def compare(base: dict, candidate: dict, policy: dict) -> dict:
         )
     baseline_bad = invariants(base)
     candidate_bad = invariants(candidate)
+    unavailable = {}
+    if (
+        policy.get("require_effects")
+        or "observations" in base
+        or "observations" in candidate
+    ):
+        for side, scenario, violations in (
+            ("baseline", base, baseline_bad),
+            ("candidate", candidate, candidate_bad),
+        ):
+            missing, found = reconcile(scenario)
+            if missing:
+                unavailable[side] = missing
+            violations.extend(found)
+    different = any(not diff["permitted"] for diff in diffs)
+    decision = "passed"
+    if candidate_bad or confirmed_replay_difference(diffs, unavailable):
+        decision = "blocked"
+    elif unavailable:
+        decision = "inconclusive"
     return {
         "scenario_id": base["scenario_id"],
-        "replay": "different"
-        if any(not d["permitted"] for d in diffs)
-        else "matches_policy",
+        "replay": "different" if different else "matches_policy",
         "differences": diffs,
         "baseline_violations": baseline_bad,
         "candidate_violations": candidate_bad,
-        "decision": "blocked"
-        if candidate_bad or any(not d["permitted"] for d in diffs)
-        else "passed",
+        "unavailable_observations": unavailable,
+        "decision": decision,
     }
 
 
@@ -137,7 +266,7 @@ def main() -> int:
         load(a.baseline), load(a.candidate), load(a.policy) if a.policy else {}
     )
     print(json.dumps(result, indent=2))
-    return int(result["decision"] == "blocked")
+    return {"passed": 0, "blocked": 1, "inconclusive": 2}[result["decision"]]
 
 
 if __name__ == "__main__":

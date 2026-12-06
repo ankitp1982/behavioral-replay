@@ -10,7 +10,7 @@ python replay.py fixtures/shared-bug.json fixtures/shared-bug.json
 
 Both example commands return exit status 1. The second has no replay difference: both recordings charge a paused subscription. An invariant blocks the result anyway.
 
-Recordings are hand-authored synthetic fixtures, not captured production traffic or an executed payment service. An optional unordered-event comparison is only valid for event sets whose order is irrelevant; the invariant evaluator still uses the original event order. This small oracle covers duplicate intent charges and paused subscriptions, not a full billing system. A caller must capture all relevant effects and trust the source of the recordings.
+The checked-in recordings are hand-authored fixtures. Use unordered comparison only when event order is immaterial. The invariant evaluator always reads the original order.
 
 ## Execute the reference model
 
@@ -21,6 +21,6 @@ python replay.py baseline.json candidate.json
 python run_experiment.py
 ```
 
-The reference model executes synthetic pause, resume and renewal operations in memory. The duplicate variant omits the retry guard; the ignore-pause variant permits a charge after suspension. The experiment evaluates emitted effects rather than comparing source code. The service model has no database, concurrency, external payment provider or hidden input set; those are separate verification problems. The capture adapter is deliberately separate from comparison so a future HTTP driver can emit the same recording format.
+The reference model runs pause, resume and renewal in memory. The duplicate variant skips the retry guard. The ignore-pause variant permits a charge after suspension. Each run writes a recording that the comparator can inspect.
 
 The independent checks also count initial charged intent identifiers, so a retry of an already completed intent is considered a repeated charge even if it appears only once in the new event recording. Stable recording inputs are necessary to compare candidate behavior; if initial state or inputs differ, the comparator rejects the comparison.

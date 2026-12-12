@@ -24,3 +24,15 @@ python run_experiment.py
 The reference model runs pause, resume and renewal in memory. The duplicate variant skips the retry guard. The ignore-pause variant permits a charge after suspension. Each run writes a recording that the comparator can inspect.
 
 The independent checks also count initial charged intent identifiers, so a retry of an already completed intent is considered a repeated charge even if it appears only once in the new event recording. Stable recording inputs are necessary to compare candidate behavior; if initial state or inputs differ, the comparator rejects the comparison.
+
+## Replay a lost acknowledgement
+
+```sh
+python -m unittest discover -q
+python durable.py /tmp/renewal-good
+python durable.py /tmp/renewal-duplicate --duplicate
+```
+
+The runner expects new output directories. It calls a local WSGI application with an injected lost acknowledgement after a fake provider has committed its receipt, then retries the same intent. The application database and provider database are separate SQLite files. The observer opens each read-only, collecting provider receipts, committed renewals, and outbox rows. The normal run reconciles one receipt. The faulty provider run returns the same HTTP status sequence and writes a second receipt.
+
+The report separates a difference from a consistency failure. Both recordings can agree while both violate the same invariant. An unavailable observer makes verification inconclusive. Exit code 0 means the check passed, 1 means it found a failure, and 2 means a required observation was unavailable. The harness invokes the WSGI handler in process, so no listening socket, local service setup, or hosted dependency is needed.
